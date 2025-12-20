@@ -33,5 +33,6 @@ namespace SRAM
     MEMORY_BARRIER();
     dma_write_raw_async(dummy, ADDRESS, CLEAR_SIZE);
     dma_wait();
+    free_uncached(dummy);
   }
 }
