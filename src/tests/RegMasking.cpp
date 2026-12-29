@@ -32,10 +32,40 @@ namespace Tests::RegMasking
       MEMORY_BARRIER(); \
       C0_WRITE(idx, 0); \
       pos.y += 10;
-    
+
+
+    #define VI_TEST(reg, expected, name) {\
+      auto val = forceZero ? 0 : 0xFFFF'FFFF; \
+      volatile uint32_t* ptr = ((volatile uint32_t*)(0xA4400000 + reg)); \
+      *ptr = 0; \
+      *ptr = val; \
+      MEMORY_BARRIER(); \
+      assert.equals(*ptr, val & expected, name, pos); \
+      MEMORY_BARRIER(); \
+      *ptr = 0; \
+      pos.y += 10; \
+    }
+        
     for(int i=0; i<2; ++i) 
     {
-      std::string name = std::string{"COP0 valid - "} + (i == 0 ? "Full" : "Zero");
+      std::string name;
+
+      name = std::string{"VI test - "} + (i == 0 ? "Full" : "Zero");
+      group.test(name, [i](Assert& assert)
+      {
+        Draw::IVec2 pos{16,36};
+        bool forceZero = i == 1;
+
+        disable_interrupts();
+        VI_TEST(0x38, 0x0000007F, "VI_TEST_ADDR  ");
+
+        // actually read-only(?) also returns data without test mode
+        // @TODO: extra test for this
+        //VI_TEST(0x3C, 0x00000000, "VI_STAGED_DATA");
+        enable_interrupts();
+      });
+
+      name = std::string{"COP0 valid - "} + (i == 0 ? "Full" : "Zero");
       group.test(name, [i](Assert& assert)
       {
         Draw::IVec2 pos{16,36};
