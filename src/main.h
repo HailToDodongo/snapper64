@@ -45,8 +45,8 @@ namespace {
     return std::string{buf};
   }
 
-  constexpr float operator "" _deg(long double x) { return static_cast<float>(x * DEG_TO_RAD); }
-  constexpr float operator "" _rad(long double x) { return static_cast<float>(x); }
+  constexpr float operator ""_deg(long double x) { return static_cast<float>(x * DEG_TO_RAD); }
+  constexpr float operator ""_rad(long double x) { return static_cast<float>(x); }
 
   constexpr float toRad(float deg) { return deg * DEG_TO_RAD; }
 }
