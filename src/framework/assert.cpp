@@ -55,7 +55,8 @@ Assert & Assert::equals(uint32_t actual, uint32_t expected, const std::string &m
   bool res = actual == expected;
   if(res) {
     Text::setColor({0x99,0xFF,0x99});
-    Text::printf(pos.x, pos.y, "%s: OK (%08X)", msg.c_str(), expected);
+    //Text::printf(pos.x, pos.y, "%s: OK (%08X)", msg.c_str(), expected);
+    Text::printf(pos.x, pos.y, "%s: %08X=%08X", msg.c_str(), expected, actual);
   }  else {
     Text::setBgColor({0xFF, 0x66, 0x66});
     Text::setColor({0,0,0});

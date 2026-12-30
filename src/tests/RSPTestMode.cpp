@@ -30,7 +30,7 @@ namespace
 
     uint32_t reg{};
     uint32_t pendingTime{};
-    bool isActive{false};
+    uint32_t currCheck = {};
 
     void reset()
     {
@@ -51,16 +51,23 @@ namespace
 
     void write(uint32_t val)
     {
-      reg = val & 0b111;
-      if(reg & CHECK) {
-        isActive = true;
+      reg = (reg & ~0b111) | (val & 0b111);
+
+      if(reg & GO) {
+        currCheck = GO;
+        pendingTime = CYCLES_GO;
+      }
+
+      if((reg & CHECK) || (reg & FAIL)) { // @TODO: fail = this or last test?
+        currCheck = CHECK;
         pendingTime = CYCLES_CHECK;
       }
 
-      if(reg & GO) {
-        isActive = true;
-        pendingTime = CYCLES_GO;
+      if(reg & CLEAR) {
+        reg &= ~FAIL;
       }
+
+      reg &= ~CLEAR;
     }
 
     void update(uint32_t cycles)
@@ -68,15 +75,12 @@ namespace
       if(cycles > pendingTime)cycles = pendingTime;
       pendingTime -= cycles;
 
-      reg &= ~CLEAR;
-
-      if(isActive && pendingTime == 0) 
+      if(currCheck && pendingTime == 0) 
       {
         reg |= DONE;
-        isActive = false;
-
-        if(reg & CHECK)reg |= FAIL;
-        else if(reg & GO)reg &= ~FAIL;
+        if(currCheck == CHECK)reg |= FAIL;
+        if(currCheck ==    GO)reg &= ~FAIL;
+        currCheck = 0;
       }
     }
 
@@ -119,6 +123,22 @@ namespace
     );
     return res;
   }
+
+  inline void sweepTest(std::function<void(ImemBIST&, Draw::IVec2&, uint32_t)> func) 
+  {
+    Draw::IVec2 pos{16,34};
+    disable_interrupts();
+      
+    for(uint32_t i=0; i<=0b111; ++i) 
+    {
+      ImemBIST bist{};
+      bist.reset();
+
+      func(bist, pos, i);
+      pos.y += 9;
+    }
+    enable_interrupts();
+  }
 }
 
 namespace Tests::RSPTestMode
@@ -129,16 +149,10 @@ namespace Tests::RSPTestMode
 
     group.test("Read/Write", [](Assert &assert)
     {
-      Draw::IVec2 pos{16,36};
-      disable_interrupts();
-      
-      for(uint32_t i=0; i<=0b111; ++i) 
+      sweepTest([&](ImemBIST& bist, Draw::IVec2& pos, uint32_t i)
       {
-        ImemBIST bist{};
-        bist.reset();
-
         assert.equals(*SP_IMEM_TEST, bist.read(), "Initial   ", pos); 
-        pos.y += 10;
+        pos.y += 9;
 
         // an immediate read+write has not enough time to set any flags
         uint32_t actual = writeRead(SP_IMEM_TEST, i);
@@ -146,23 +160,36 @@ namespace Tests::RSPTestMode
         bist.update(1);
         
         assert.equals(actual, bist.read(), "Set+Read " + std::to_string(i), pos); 
-        pos.y += 10;
-      }
-      enable_interrupts();
+      });
+    });
+
+    group.test("Read/Write Clear", [](Assert &assert)
+    {
+      sweepTest([&](ImemBIST& bist, Draw::IVec2& pos, uint32_t i)
+      {
+        assert.equals(*SP_IMEM_TEST, bist.read(), "Initial   ", pos); 
+        pos.y += 9;
+
+        // an immediate read+write has not enough time to set any flags
+        MEMORY_BARRIER();
+        *SP_IMEM_TEST = i;
+        uint32_t actual = writeRead(SP_IMEM_TEST, ImemBIST::CLEAR);
+
+        bist.write(i);
+        bist.update(1);
+        bist.write(ImemBIST::CLEAR);
+        bist.update(1);
+        
+        assert.equals(actual, bist.read(), "Set+Read " + std::to_string(i), pos); 
+      });
     });
 
     group.test("Read/Write Wait", [](Assert &assert)
     {
-      Draw::IVec2 pos{16,36};
-      disable_interrupts();
-
-      for(uint32_t i=0; i<=0b111; ++i) 
+      sweepTest([&](ImemBIST& bist, Draw::IVec2& pos, uint32_t i)
       {
-        ImemBIST bist{};
-        bist.reset();
-
         assert.equals(*SP_IMEM_TEST, bist.read(), "Initial   ", pos); 
-        pos.y += 10;
+        pos.y += 9;
 
         // waiting for long enough gives back results
         *SP_IMEM_TEST = i;
@@ -172,11 +199,40 @@ namespace Tests::RSPTestMode
         bist.update(RCP_MS_TO_TICKS(5));
 
         uint32_t actual = *SP_IMEM_TEST;
-
         assert.equals(actual, bist.read(), "Set+Read " + std::to_string(i), pos); 
-        pos.y += 10;
-      }
-      enable_interrupts();
+      });
+    });
+
+    group.test("Read/Write Wait Clear", [](Assert &assert)
+    {
+      sweepTest([&](ImemBIST& bist, Draw::IVec2& pos, uint32_t i)
+      {
+        // waiting for long enough gives back results...
+        *SP_IMEM_TEST = i;
+        wait_ms(5);
+
+        bist.write(i);
+        bist.update(RCP_MS_TO_TICKS(5));
+
+        uint32_t actual = *SP_IMEM_TEST;
+        assert.equals(actual, bist.read(), "Set " + std::to_string(i), pos); 
+        pos.y += 8;
+
+        // ...then attempt to clear it directly after...
+        actual = writeRead(SP_IMEM_TEST, ImemBIST::CLEAR);
+        bist.write(ImemBIST::CLEAR);
+        bist.update(1);
+
+        assert.equals(actual, bist.read(), "Clear", pos); 
+        pos.y += 8;
+
+        // ...then wait long enough once more
+        wait_ms(4);
+        bist.update(RCP_MS_TO_TICKS(4));
+
+        actual = *SP_IMEM_TEST;
+        assert.equals(actual, bist.read(), "Wait ", pos);
+      });
     });
 
     group.test("Test-Time (Fail)", [](Assert &assert)
@@ -225,8 +281,8 @@ namespace Tests::RSPTestMode
     // @TODO: test for IMEM being 0xFF when done
     // @TODO: test for IMEM being 1-shifted patterns during run
     // @TODO: test for IMEM being 0 cleared in initial phase
-    // @TODO: once started can't be stopped
-    // @TODO: once started can be re-started again and again during it running
+    // @TODO: test for once started can't be stopped
+    // @TODO: test for once started can be re-started again and again during it running
 
     return group;
   }
