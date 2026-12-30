@@ -170,7 +170,8 @@ namespace Tests::RSPTestMode
         assert.equals(*SP_IMEM_TEST, bist.read(), "Initial   ", pos); 
         pos.y += 9;
 
-        // an immediate read+write has not enough time to set any flags
+        // an immediate read+write+clear has not enough time to set any flags
+        // and it fully resets the reg to zero
         MEMORY_BARRIER();
         *SP_IMEM_TEST = i;
         uint32_t actual = writeRead(SP_IMEM_TEST, ImemBIST::CLEAR);
