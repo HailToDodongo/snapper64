@@ -24,13 +24,24 @@ namespace
     static constexpr uint32_t DONE  = 0b0000'100;
     static constexpr uint32_t FAIL  = 0b1111'000;
 
+    static constexpr uint32_t WRITE_MASK = (CHECK | GO);
+
     static constexpr uint64_t CYCLES_ZERO  = 4096 * 2;
     static constexpr uint64_t CYCLES_CHECK = CYCLES_ZERO + (CYCLES_ZERO * 3); // ~524us
     static constexpr uint64_t CYCLES_GO    = CYCLES_ZERO + (CYCLES_ZERO * 29); // ~3932us
 
+    private:
+
     uint32_t reg{};
-    uint32_t pendingTime{};
+    int32_t pendingTime{};
     uint32_t currCheck = {};
+
+    void start(uint32_t check) {
+      currCheck = check;
+      pendingTime = check == GO ? CYCLES_GO : CYCLES_CHECK;
+    }
+
+    public:
 
     void reset()
     {
@@ -51,31 +62,23 @@ namespace
 
     void write(uint32_t val)
     {
-      reg = (reg & ~0b011) | (val & 0b111);
+      bool wasFailed = reg & FAIL;
+      reg = (reg & ~WRITE_MASK) | (val & WRITE_MASK);
 
-      if(reg & GO) {
-        currCheck = GO;
-        pendingTime = CYCLES_GO;
-      }
-
-      if((reg & CHECK) || (reg & FAIL)) { // @TODO: fail = this or last test?
-        currCheck = CHECK;
-        pendingTime = CYCLES_CHECK;
-      }
-
-      if(val & CLEAR) {
-        reg &= ~FAIL;
-      }
-
-      if(val != 0)reg &= ~CLEAR;
+      if(val & CLEAR)reg &= ~FAIL;
+      if(val != 0)reg &= ~DONE;
+      
+      if(val &    GO)start(GO);
+      if(val & CHECK)start(CHECK);
+      if(wasFailed)start(CHECK);
     }
 
-    void update(uint32_t cycles)
+    void update(int32_t cycles)
     {
-      if(cycles > pendingTime)cycles = pendingTime;
-      pendingTime -= cycles;
+      if(!currCheck)return;
 
-      if(currCheck && pendingTime == 0) 
+      pendingTime -= cycles;
+      if(pendingTime <= 0)
       {
         reg |= DONE;
         if(currCheck == CHECK)reg |= FAIL;
