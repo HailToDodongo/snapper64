@@ -70,6 +70,25 @@ Assert & Assert::equals(uint32_t actual, uint32_t expected, const std::string &m
   return *this;
 }
 
+Assert &Assert::isTrue(bool actual, const std::string &msg, const Draw::IVec2 &pos)
+{  
+  if(actual) {
+    Text::setColor({0x99,0xFF,0x99});
+    Text::printf(pos.x, pos.y, "%s: OK", msg.c_str());
+  }  else {
+    Text::setBgColor({0xFF, 0x66, 0x66});
+    Text::setColor({0,0,0});
+    Text::printf(pos.x, pos.y, "%s: FAIL", msg.c_str());
+  }
+
+  Text::setColor();
+  Text::setBgColor();
+
+  result(actual);
+  return *this;
+
+}
+
 Assert& Assert::range(uint32_t actual, uint32_t expectedMin, uint32_t expectedMax, const std::string &msg, const Draw::IVec2 &pos)
 {
   bool res = actual >= expectedMin && actual <= expectedMax;

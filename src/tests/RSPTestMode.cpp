@@ -14,6 +14,8 @@
 
 namespace
 {
+  constexpr uint32_t IMEM_BYTES = 4096;
+
   struct ImemBIST
   {
     // reg write:
@@ -26,7 +28,7 @@ namespace
 
     static constexpr uint32_t WRITE_MASK = (CHECK | GO);
 
-    static constexpr uint64_t CYCLES_ZERO  = 4096 * 2;
+    static constexpr uint64_t CYCLES_ZERO  = IMEM_BYTES * 2; // ~131us
     static constexpr uint64_t CYCLES_CHECK = CYCLES_ZERO + (CYCLES_ZERO * 3); // ~524us
     static constexpr uint64_t CYCLES_GO    = CYCLES_ZERO + (CYCLES_ZERO * 29); // ~3932us
 
@@ -92,7 +94,7 @@ namespace
   void clearSPMem()
   {
     RNG::setSeed(0x12345);
-    for(int i=0; i<1024; ++i) {
+    for(uint32_t i=0; i<(IMEM_BYTES/4); ++i) {
       SP_IMEM[i] = RNG::randU32();
       SP_DMEM[i] = RNG::randU32();
     }
@@ -288,9 +290,50 @@ namespace Tests::RSPTestMode
       enable_interrupts();
     });
 
+    group.test("DMEM Clear-Phase", [](Assert &assert)
+    {
+      Draw::IVec2 pos{16,36};
+      disable_interrupts();
+      ImemBIST bist{};
+
+      clearSPMem();
+
+      // sanity check
+      uint32_t zeroCount = 0;
+      for(uint32_t i=0; i<(IMEM_BYTES/4); ++i) {
+        zeroCount += (SP_IMEM[i] == 0) ? 1 : 0;
+      }
+      assert.isTrue(zeroCount == 0, "Initial State", pos); pos.y += 10;
+
+      bist.reset();
+      
+      RNG::setSeed(0x12345);
+      uint32_t zeroUs = RCP_TICKS_TO_US(ImemBIST::CYCLES_ZERO) - 20;
+      C0_WRITE_COUNT(0);
+      uint32_t ticksEnd = TICKS_FROM_US(zeroUs);
+
+      // now start the test and directly sample random locations.
+      // until we reach the end of the zero-clear phase all reads should be zero.
+      // location also seems to not matter, we probably read values on the bus instead in that mode
+      *SP_IMEM_TEST = ImemBIST::CLEAR | ImemBIST::GO;
+
+      uint32_t sampleCount = 0;
+      zeroCount = 0;
+      uint32_t i = 0;
+      while(C0_COUNT() < ticksEnd) {
+        i = (i + 3) % (IMEM_BYTES / 4);
+        zeroCount += (SP_IMEM[i] == 0) ? 1 : 0;
+        ++sampleCount;
+      }
+
+      assert.isTrue(sampleCount > 200, "Enough samples", pos); pos.y += 10;
+      assert.equals(zeroCount, sampleCount, "All Zero", pos); pos.y += 10;
+      
+      enable_interrupts();
+    });
+
     // @TODO: test for IMEM being 0xFF when done
     // @TODO: test for IMEM being 1-shifted patterns during run
-    // @TODO: test for IMEM being 0 cleared in initial phase
     // @TODO: test for once started can't be stopped
     // @TODO: test for once started can be re-started again and again during it running
 
