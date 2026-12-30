@@ -8,20 +8,116 @@
 
 #define SP_IMEM_TEST ((volatile uint32_t *)0xA4080004)
 
+#define RCP_TICKS_TO_US(ticks) (((ticks) * 1000000ULL) / RCP_FREQUENCY)
+#define RCP_US_TO_TICKS(us) (((us) * (uint64_t)RCP_FREQUENCY) / 1000000ULL)
+#define RCP_MS_TO_TICKS(us) (((us*1000) * (uint64_t)RCP_FREQUENCY) / 1000000ULL)
+
 namespace
 {
-  // write:
-  constexpr uint32_t START0 = 0b0000'001;
-  constexpr uint32_t START1 = 0b0000'010;
-  constexpr uint32_t CLEAR  = 0b0000'100;
-  // read:
-  constexpr uint32_t DONE   = 0b0000'100;
-  constexpr uint32_t RESULT = 0b1111'000;
-
-  void reset()
+  struct ImemBIST
   {
-    *SP_IMEM_TEST = 0;
-    wait_ticks(1000);
+    // reg write:
+    static constexpr uint32_t CHECK = 0b0000'001;
+    static constexpr uint32_t GO    = 0b0000'010;
+    static constexpr uint32_t CLEAR = 0b0000'100;
+    // reg read:
+    static constexpr uint32_t DONE  = 0b0000'100;
+    static constexpr uint32_t FAIL  = 0b1111'000;
+
+    static constexpr uint64_t CYCLES_ZERO  = 4096 * 2;
+    static constexpr uint64_t CYCLES_CHECK = CYCLES_ZERO + (CYCLES_ZERO * 3); // ~524us
+    static constexpr uint64_t CYCLES_GO    = CYCLES_ZERO + (CYCLES_ZERO * 29); // ~3932us
+
+    uint32_t reg{};
+    uint32_t pendingTime{};
+    bool isActive{false};
+
+    void reset()
+    {
+      // wait for any ongoing run + start a real one to reset fail bits
+      MEMORY_BARRIER();
+      wait_ms(4);
+      *SP_IMEM_TEST = CLEAR | GO;
+      wait_ms(4);
+      *SP_IMEM_TEST = CLEAR;
+      wait_ms(1);
+      MEMORY_BARRIER();
+    }
+
+    uint32_t read() 
+    {
+      return reg;
+    }
+
+    void write(uint32_t val)
+    {
+      reg = val & 0b111;
+      if(reg & CHECK) {
+        isActive = true;
+        pendingTime = CYCLES_CHECK;
+      }
+
+      if(reg & GO) {
+        isActive = true;
+        pendingTime = CYCLES_GO;
+      }
+    }
+
+    void update(uint32_t cycles)
+    {
+      if(cycles > pendingTime)cycles = pendingTime;
+      pendingTime -= cycles;
+
+      reg &= ~CLEAR;
+
+      if(isActive && pendingTime == 0) 
+      {
+        reg |= DONE;
+        isActive = false;
+
+        if(reg & CHECK)reg |= FAIL;
+        else if(reg & GO)reg &= ~FAIL;
+      }
+    }
+
+  };
+
+  void clearSPMem()
+  {
+    RNG::setSeed(0x12345);
+    for(int i=0; i<1024; ++i) {
+      SP_IMEM[i] = RNG::randU32();
+      SP_DMEM[i] = RNG::randU32();
+    }
+    RNG::setSeed(0x12345);
+  }
+
+  uint32_t awaitDone()
+  {
+    uint32_t ticks = C0_COUNT();
+    uint32_t ticksTotal = 0;
+    for(;;) {
+      ticksTotal = C0_COUNT() - ticks;
+      if(*SP_IMEM_TEST & ImemBIST::DONE)return ticksTotal;
+      if(ticksTotal > TICKS_FROM_MS(100))return 0;
+    }
+  }
+
+  inline uint32_t writeRead(volatile uint32_t *addr, uint32_t value)
+  {
+    uint32_t res;
+    asm volatile(
+      ".set push\n"
+      ".set noreorder\n"
+      ".balign 32\n"
+        "sw %[val], 0(%[addr])\n"
+        "lw %[res], 0(%[addr])\n"
+      ".set pop\n"
+      : [res] "=&r"(res)
+      : [val] "r"(value), [addr] "r"(addr)
+      : "memory"
+    );
+    return res;
   }
 }
 
@@ -34,23 +130,103 @@ namespace Tests::RSPTestMode
     group.test("Read/Write", [](Assert &assert)
     {
       Draw::IVec2 pos{16,36};
-      reset();
+      disable_interrupts();
+      
+      for(uint32_t i=0; i<=0b111; ++i) 
+      {
+        ImemBIST bist{};
+        bist.reset();
+
+        assert.equals(*SP_IMEM_TEST, bist.read(), "Initial   ", pos); 
+        pos.y += 10;
+
+        // an immediate read+write has not enough time to set any flags
+        uint32_t actual = writeRead(SP_IMEM_TEST, i);
+        bist.write(i);
+        bist.update(1);
+        
+        assert.equals(actual, bist.read(), "Set+Read " + std::to_string(i), pos); 
+        pos.y += 10;
+      }
+      enable_interrupts();
+    });
+
+    group.test("Read/Write Wait", [](Assert &assert)
+    {
+      Draw::IVec2 pos{16,36};
+      disable_interrupts();
 
       for(uint32_t i=0; i<=0b111; ++i) 
       {
-        uint32_t expected = i;
-        if(expected & CLEAR) {
-          expected &= ~CLEAR;
-        } else {
-          expected |= RESULT | DONE;
-        }
+        ImemBIST bist{};
+        bist.reset();
 
-        *SP_IMEM_TEST = i; 
-        assert.equals(*SP_IMEM_TEST, expected, "Set+Read", pos); 
+        assert.equals(*SP_IMEM_TEST, bist.read(), "Initial   ", pos); 
         pos.y += 10;
-        reset();
+
+        // waiting for long enough gives back results
+        *SP_IMEM_TEST = i;
+        wait_ms(5);
+
+        bist.write(i);
+        bist.update(RCP_MS_TO_TICKS(5));
+
+        uint32_t actual = *SP_IMEM_TEST;
+
+        assert.equals(actual, bist.read(), "Set+Read " + std::to_string(i), pos); 
+        pos.y += 10;
       }
+      enable_interrupts();
     });
+
+    group.test("Test-Time (Fail)", [](Assert &assert)
+    {
+      Draw::IVec2 pos{16,36};
+      disable_interrupts();
+      
+      ImemBIST bist{};
+      bist.reset();
+    
+      *SP_IMEM_TEST = ImemBIST::CLEAR;
+      *SP_IMEM_TEST = ImemBIST::CHECK;
+      uint32_t ticks = awaitDone();
+      uint32_t timeUs = TICKS_TO_US(ticks);
+
+      assert.isTrue(ticks != 0, "No Timeout", pos); pos.y += 10;
+      
+      uint32_t expected = RCP_TICKS_TO_US(ImemBIST::CYCLES_CHECK);
+      assert.range(timeUs, expected-20, expected+20, "Time", pos); pos.y += 10;
+      pos.y += 10;
+
+      enable_interrupts();
+    });
+
+    group.test("Test-Time ()", [](Assert &assert)
+    {
+      Draw::IVec2 pos{16,36};
+      disable_interrupts();
+      
+      ImemBIST bist{};
+      bist.reset();
+    
+      *SP_IMEM_TEST = ImemBIST::CLEAR;
+      *SP_IMEM_TEST = ImemBIST::GO;
+      uint32_t ticks = awaitDone();
+      uint32_t timeUs = TICKS_TO_US(ticks);
+
+      assert.isTrue(ticks != 0, "No Timeout", pos); pos.y += 10;
+      uint32_t expected = RCP_TICKS_TO_US(ImemBIST::CYCLES_GO);
+      assert.range(timeUs, expected-20, expected+20, "Time", pos); pos.y += 10;
+      pos.y += 10;
+
+      enable_interrupts();
+    });
+
+    // @TODO: test for IMEM being 0xFF when done
+    // @TODO: test for IMEM being 1-shifted patterns during run
+    // @TODO: test for IMEM being 0 cleared in initial phase
+    // @TODO: once started can't be stopped
+    // @TODO: once started can be re-started again and again during it running
 
     return group;
   }

@@ -69,6 +69,25 @@ Assert & Assert::equals(uint32_t actual, uint32_t expected, const std::string &m
   return *this;
 }
 
+Assert& Assert::range(uint32_t actual, uint32_t expectedMin, uint32_t expectedMax, const std::string &msg, const Draw::IVec2 &pos)
+{
+  bool res = actual >= expectedMin && actual <= expectedMax;
+  if(res) {
+    Text::setColor({0x99,0xFF,0x99});
+    Text::printf(pos.x, pos.y, "%s: OK (=%08X)", msg.c_str(), actual);
+  }  else {
+    Text::setBgColor({0xFF, 0x66, 0x66});
+    Text::setColor({0,0,0});
+    Text::printf(pos.x, pos.y, "%s: %08X-%08X~%08X", msg.c_str(), expectedMin, expectedMax, actual);
+  }
+
+  Text::setColor();
+  Text::setBgColor();
+
+  result(res);
+  return *this;
+}
+
 Assert& Assert::surface(TestSurface &surf, bool hiddenBits)
 {
   [[maybe_unused]] auto t = get_ticks();

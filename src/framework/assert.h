@@ -35,5 +35,11 @@ struct Assert
 
   Assert &equals(uint32_t actual, uint32_t expected, const std::string &msg, const Draw::IVec2 &pos);
 
+  Assert &range(uint32_t actual, uint32_t expectedMin, uint32_t expectedMax, const std::string &msg, const Draw::IVec2 &pos);
+
+  Assert &isTrue(bool actual, const std::string &msg, const Draw::IVec2 &pos) {
+    return equals(actual ? 1 : 0, 1, msg, pos);
+  }
+
   Assert &surface(TestSurface &surf, bool hiddenBits = false);
 };
