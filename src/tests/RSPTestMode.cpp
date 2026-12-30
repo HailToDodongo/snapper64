@@ -235,7 +235,7 @@ namespace Tests::RSPTestMode
       });
     });
 
-    group.test("Test-Time (Fail)", [](Assert &assert)
+    group.test("Test-Time (CHECK)", [](Assert &assert)
     {
       Draw::IVec2 pos{16,36};
       disable_interrupts();
@@ -257,7 +257,7 @@ namespace Tests::RSPTestMode
       enable_interrupts();
     });
 
-    group.test("Test-Time ()", [](Assert &assert)
+    group.test("Test-Time (GO)", [](Assert &assert)
     {
       Draw::IVec2 pos{16,36};
       disable_interrupts();
