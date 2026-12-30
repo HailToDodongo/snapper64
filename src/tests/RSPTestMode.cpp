@@ -51,7 +51,7 @@ namespace
 
     void write(uint32_t val)
     {
-      reg = (reg & ~0b111) | (val & 0b111);
+      reg = (reg & ~0b011) | (val & 0b111);
 
       if(reg & GO) {
         currCheck = GO;
@@ -63,11 +63,11 @@ namespace
         pendingTime = CYCLES_CHECK;
       }
 
-      if(reg & CLEAR) {
+      if(val & CLEAR) {
         reg &= ~FAIL;
       }
 
-      reg &= ~CLEAR;
+      if(val != 0)reg &= ~CLEAR;
     }
 
     void update(uint32_t cycles)
@@ -163,27 +163,30 @@ namespace Tests::RSPTestMode
       });
     });
 
-    group.test("Read/Write Clear", [](Assert &assert)
+    for(uint32_t clearVal : {(uint32_t)0, ImemBIST::CLEAR}) 
     {
-      sweepTest([&](ImemBIST& bist, Draw::IVec2& pos, uint32_t i)
+      group.test("Read/Write Clear "+std::to_string(clearVal), [clearVal](Assert &assert)
       {
-        assert.equals(*SP_IMEM_TEST, bist.read(), "Initial   ", pos); 
-        pos.y += 9;
+        sweepTest([&](ImemBIST& bist, Draw::IVec2& pos, uint32_t i)
+        {
+          assert.equals(*SP_IMEM_TEST, bist.read(), "Initial   ", pos); 
+          pos.y += 9;
 
-        // an immediate read+write+clear has not enough time to set any flags
-        // and it fully resets the reg to zero
-        MEMORY_BARRIER();
-        *SP_IMEM_TEST = i;
-        uint32_t actual = writeRead(SP_IMEM_TEST, ImemBIST::CLEAR);
+          // an immediate read+write+clear has not enough time to set any flags
+          // and it fully resets the reg to zero
+          MEMORY_BARRIER();
+          *SP_IMEM_TEST = i;
+          uint32_t actual = writeRead(SP_IMEM_TEST, clearVal);
 
-        bist.write(i);
-        bist.update(1);
-        bist.write(ImemBIST::CLEAR);
-        bist.update(1);
-        
-        assert.equals(actual, bist.read(), "Set+Read " + std::to_string(i), pos); 
+          bist.write(i);
+          bist.update(1);
+          bist.write(clearVal);
+          bist.update(1);
+          
+          assert.equals(actual, bist.read(), "Set+Read " + std::to_string(i), pos); 
+        });
       });
-    });
+    }
 
     group.test("Read/Write Wait", [](Assert &assert)
     {
@@ -204,37 +207,40 @@ namespace Tests::RSPTestMode
       });
     });
 
-    group.test("Read/Write Wait Clear", [](Assert &assert)
+    for(uint32_t clearVal : {(uint32_t)0, ImemBIST::CLEAR}) 
     {
-      sweepTest([&](ImemBIST& bist, Draw::IVec2& pos, uint32_t i)
+      group.test("Read/Write Wait Clear "+std::to_string(clearVal), [clearVal](Assert &assert)
       {
-        // waiting for long enough gives back results...
-        *SP_IMEM_TEST = i;
-        wait_ms(5);
+        sweepTest([&](ImemBIST& bist, Draw::IVec2& pos, uint32_t i)
+        {
+          // waiting for long enough gives back results...
+          *SP_IMEM_TEST = i;
+          wait_ms(5);
 
-        bist.write(i);
-        bist.update(RCP_MS_TO_TICKS(5));
+          bist.write(i);
+          bist.update(RCP_MS_TO_TICKS(5));
 
-        uint32_t actual = *SP_IMEM_TEST;
-        assert.equals(actual, bist.read(), "Set " + std::to_string(i), pos); 
-        pos.y += 8;
+          uint32_t actual = *SP_IMEM_TEST;
+          assert.equals(actual, bist.read(), "Set " + std::to_string(i), pos); 
+          pos.y += 8;
 
-        // ...then attempt to clear it directly after...
-        actual = writeRead(SP_IMEM_TEST, ImemBIST::CLEAR);
-        bist.write(ImemBIST::CLEAR);
-        bist.update(1);
+          // ...then attempt to clear it directly after...
+          actual = writeRead(SP_IMEM_TEST, clearVal);
+          bist.write(clearVal);
+          bist.update(1);
 
-        assert.equals(actual, bist.read(), "Clear", pos); 
-        pos.y += 8;
+          assert.equals(actual, bist.read(), "Clear", pos); 
+          pos.y += 8;
 
-        // ...then wait long enough once more
-        wait_ms(4);
-        bist.update(RCP_MS_TO_TICKS(4));
+          // ...then wait long enough once more
+          wait_ms(4);
+          bist.update(RCP_MS_TO_TICKS(4));
 
-        actual = *SP_IMEM_TEST;
-        assert.equals(actual, bist.read(), "Wait ", pos);
+          actual = *SP_IMEM_TEST;
+          assert.equals(actual, bist.read(), "Wait ", pos);
+        });
       });
-    });
+    }
 
     group.test("Test-Time (CHECK)", [](Assert &assert)
     {
