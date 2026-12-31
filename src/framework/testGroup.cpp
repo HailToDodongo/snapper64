@@ -96,7 +96,10 @@ bool TestGroup::run()
       Text::setBgColor();
 
       if(manualAdvance) {
-        if(pressed.l)i -= i == 0 ? 1 : 2;
+        if(pressed.l) {
+          i -= 2;
+          if(i >= entries.size())i = entries.size() - 2;
+        }
       } else {
         VI::show();
         --i;
