@@ -15,6 +15,7 @@
 namespace
 {
   constexpr uint32_t IMEM_BYTES = 4096;
+  constexpr uint32_t IMEM_WORDS = IMEM_BYTES / 4;
 
   struct ImemBIST
   {
@@ -94,7 +95,7 @@ namespace
   void clearSPMem()
   {
     RNG::setSeed(0x12345);
-    for(uint32_t i=0; i<(IMEM_BYTES/4); ++i) {
+    for(uint32_t i=0; i<IMEM_WORDS; ++i) {
       SP_IMEM[i] = RNG::randU32();
       SP_DMEM[i] = RNG::randU32();
     }
@@ -300,7 +301,7 @@ namespace Tests::RSPTestMode
 
       // sanity check
       uint32_t zeroCount = 0;
-      for(uint32_t i=0; i<(IMEM_BYTES/4); ++i) {
+      for(uint32_t i=0; i<IMEM_WORDS; ++i) {
         zeroCount += (SP_IMEM[i] == 0) ? 1 : 0;
       }
       assert.isTrue(zeroCount == 0, "Initial State", pos); pos.y += 10;
@@ -320,7 +321,7 @@ namespace Tests::RSPTestMode
       zeroCount = 0;
       uint32_t i = 0;
       while(C0_COUNT() < ticksEnd) {
-        i = (i + 3) % (IMEM_BYTES / 4);
+        i = (i + 3) % IMEM_WORDS;
         zeroCount += (SP_IMEM[i] == 0) ? 1 : 0;
         ++sampleCount;
       }
@@ -331,115 +332,132 @@ namespace Tests::RSPTestMode
       enable_interrupts();
     });
 
-    group.test("DMEM Test-Phase (GO)", [](Assert &assert)
+    for(uint32_t check : {ImemBIST::GO, ImemBIST::CHECK})
     {
-      Draw::IVec2 pos{16,36};
-      disable_interrupts();
+      std::string name = "DMEM Test-Phase ";
+      name += check == ImemBIST::GO ? "(GO)" : "(CHECK)";
 
-      ImemBIST bist{};
-      bist.reset();
-
-      clearSPMem();
-
-      // sanity check
-      uint32_t zeroCount = 0;
-      for(uint32_t i=0; i<(IMEM_BYTES/4); ++i) {
-        zeroCount += (SP_IMEM[i] == 0) ? 1 : 0;
-      }
-      assert.isTrue(zeroCount == 0, "Initial State", pos); pos.y += 10;
-      
-      RNG::setSeed(0x12345);
-      uint32_t zeroUs = RCP_TICKS_TO_US(ImemBIST::CYCLES_ZERO) + 20;
-      uint32_t goUs = RCP_TICKS_TO_US(ImemBIST::CYCLES_GO) - 50;
-      
-      C0_WRITE_COUNT(0);
-      uint32_t ticksEnd = TICKS_FROM_US(goUs);
-
-      // keep metrics of all 16bit values we ever saw
-      RNG::setSeed(0x1234);
-      uint16_t *samples = (uint16_t*)malloc(0x10000 * 2);
-      memset(samples, 0, 0x10000 * 2);
-
-      uint32_t nonMirrored = 0;
-      
-      // now start the clear & test phase that writes bit-patterns into IMEM.
-      // this repeats over and over again, until after the full time is over all is FFFFFFFF
-      // while it is in order, it's effectively random during sampling from the CPU.
-      // so we can just do some statistics if we saw all patterns and enough by some arbitrary amount.
-      for(int runs=0; runs<6; ++runs) 
+      group.test(name, [check](Assert &assert)
       {
+        Draw::IVec2 pos{16,36};
+        disable_interrupts();
+
+        ImemBIST bist{};
         bist.reset();
 
-        C0_WRITE_COUNT(0);
-        uint32_t timeout = TICKS_FROM_US(5000);
+        clearSPMem();
 
-        *SP_IMEM_TEST = ImemBIST::CLEAR | ImemBIST::GO;
-        MEMORY_BARRIER();
-        wait_ticks(0x500); // wait long enough so the clear phase started
+        // sanity check
+        uint32_t zeroCount = 0;
+        for(uint32_t i=0; i<IMEM_WORDS; ++i) {
+          zeroCount += (SP_IMEM[i] == 0) ? 1 : 0;
+        }
+        assert.isTrue(zeroCount == 0, "Initial State", pos); pos.y += 10;
+        
+        // keep metrics of all 16bit values we ever saw
+        RNG::setSeed(0x1234);
+        uint16_t *samples = (uint16_t*)malloc(0x10000 * 2);
+        memset(samples, 0, 0x10000 * 2);
 
-        while(!(*SP_IMEM_TEST & ImemBIST::DONE))
+        uint32_t nonMirrored = 0;
+        
+        // now start the clear & test phase that writes bit-patterns into IMEM.
+        // this repeats over and over again, until after the full time is over all is FFFFFFFF.
+        // while the patterns are in order, it's effectively random during sampling from the CPU.
+        // so we can just do some statistics if we saw all patterns and enough by some arbitrary amount.
+        for(int runs=0; runs<6; ++runs) 
         {
-          uint32_t val = SP_IMEM[RNG::randU32() & (IMEM_BYTES / 4 - 1)];
+          bist.reset();
 
-          if((val >> 16) != (val & 0xFFFF)) {
-            ++nonMirrored; // should never happen
-            // assert.equals(val, 0, "non-16bit", pos); pos.y += 10;      
-          }
+          C0_WRITE_COUNT(0);
+          uint32_t timeout = TICKS_FROM_US(5000);
 
-          ++samples[val & 0xFFFF];
-          wait_ticks(RNG::randU32() & 0xFF);
+          *SP_IMEM_TEST = ImemBIST::CLEAR | check;
+          MEMORY_BARRIER();
+          wait_ticks(0x500); // wait long enough so the clear phase started
 
-          if(C0_COUNT() > timeout)break;
-        }
-      }
-      bist.reset();
-    
-      constexpr uint16_t PATTERN_CHECK[]{
-        0x0000, 0x0001, 0x0003, 0x0007, 
-        0x000F, 0x001F, 0x003F, 0x007F, 
-        0x00FF, 0x01FF, 0x03FF, 0x07FF, 
-        0x0FFF, 0x1FFF, 0x3FFF, 0x7FFF, 
-        0xFFFF, 
-      };
+          while(!(*SP_IMEM_TEST & ImemBIST::DONE))
+          {
+            // read random location (should not matter much where)
+            uint32_t val = SP_IMEM[RNG::randU32() & (IMEM_WORDS - 1)];
 
-      constexpr uint16_t PATTERN_GO[]{
-        0x0000, 0x0001, 0x0002, 0x0003, 0x0004, 0x0007, 
-        0x0008, 0x000F, 0x0010, 0x001F, 0x0020, 0x003F, 
-        0x0040, 0x007F, 0x0080, 0x00FF, 0x0100, 0x01FF, 
-        0x0200, 0x03FF, 0x0400, 0x07FF, 0x0800, 0x0FFF, 
-        0x1000, 0x1FFF, 0x2000, 0x3FFF, 0x4000, 0x7FFF, 
-        0x8000, 0xBFFF, 0xC000, 0xDFFF, 0xE000, 0xEFFF, 
-        0xF000, 0xF7FF, 0xF800, 0xFBFF, 0xFC00, 0xFDFF, 
-        0xFE00, 0xFEFF, 0xFF00, 0xFF7F, 0xFF80, 0xFFBF, 
-        0xFFC0, 0xFFDF, 0xFFE0, 0xFFEF, 0xFFF0, 0xFFF7, 
-        0xFFF8, 0xFFFB, 0xFFFC, 0xFFFD, 0xFFFE, 0xFFFF,
-      };
+            // all values are pairs of identical 16bit halves
+            if((val >> 16) != (val & 0xFFFF)) {
+              ++nonMirrored; // should never happen
+              // assert.equals(val, 0, "non-16bit", pos); pos.y += 10;      
+            }
 
-      uint32_t correctCount = 0;
-      uint32_t errorCount = 0;
-      for(auto p : PATTERN_GO) {
-        if(samples[p] != 0)++correctCount;
-        samples[p] = 0;
-      }
+            ++samples[val & 0xFFFF];
 
-      for(uint32_t i=0; i<=0xFFFF; ++i) {
-        if(samples[i] != 0) {
-          ++errorCount;
-          if(errorCount < 10) {
-            assert.equals(i, 0, "Wrong value", pos); pos.y += 10;      
+            // add some noise no not be in sync with the test every time to see all value
+            wait_ticks(RNG::randU32() & 0xFF);
+
+            if(C0_COUNT() > timeout)break;
           }
         }
-      }
-
-      assert.equals(nonMirrored, 0, "non-16bit", pos); pos.y += 10;
-      assert.equals(correctCount, sizeof(PATTERN_GO)/2, "Patterns", pos); pos.y += 10;
-      assert.equals(errorCount, 0, "Wrong values", pos); pos.y += 10;
+        bist.reset();
       
-      free(samples);
-      enable_interrupts();
-    });
+        constexpr uint16_t PATTERN_CHECK[]{
+          0x0000, 0x0001, 0x0003, 0x0007, 
+          0x000F, 0x001F, 0x003F, 0x007F, 
+          0x00FF, 0x01FF, 0x03FF, 0x07FF, 
+          0x0FFF, 0x1FFF, 0x3FFF, 0x7FFF, 
+          0xFFFF, 
+        };
 
-    // @TODO: test for IMEM being 0xFF when done
+        constexpr uint16_t PATTERN_GO[]{
+          0x0000, 0x0001, 0x0002, 0x0003, 0x0004, 0x0007, 
+          0x0008, 0x000F, 0x0010, 0x001F, 0x0020, 0x003F, 
+          0x0040, 0x007F, 0x0080, 0x00FF, 0x0100, 0x01FF, 
+          0x0200, 0x03FF, 0x0400, 0x07FF, 0x0800, 0x0FFF, 
+          0x1000, 0x1FFF, 0x2000, 0x3FFF, 0x4000, 0x7FFF, 
+          0x8000, 0xBFFF, 0xC000, 0xDFFF, 0xE000, 0xEFFF, 
+          0xF000, 0xF7FF, 0xF800, 0xFBFF, 0xFC00, 0xFDFF, 
+          0xFE00, 0xFEFF, 0xFF00, 0xFF7F, 0xFF80, 0xFFBF, 
+          0xFFC0, 0xFFDF, 0xFFE0, 0xFFEF, 0xFFF0, 0xFFF7, 
+          0xFFF8, 0xFFFB, 0xFFFC, 0xFFFD, 0xFFFE, 0xFFFF,
+        };
+
+        const uint16_t *ptrPattern = (check == ImemBIST::GO) ? PATTERN_GO : PATTERN_CHECK;
+        uint16_t patternLen = (check == ImemBIST::GO) ? sizeof(PATTERN_GO) : sizeof(PATTERN_CHECK);
+        patternLen /= sizeof(uint16_t);
+
+        // now check if all expected values did show up
+        uint32_t correctCount = 0;
+        uint32_t errorCount = 0;
+        for(uint32_t p = 0; p<patternLen; ++p) {
+          uint32_t val = ptrPattern[p];
+          if(samples[val] != 0)++correctCount;
+          samples[val] = 0;
+        }
+
+        // then if anything other then those showed up
+        for(uint32_t i=0; i<=0xFFFF; ++i) {
+          if(samples[i] != 0) {
+            ++errorCount;
+            if(errorCount < 10) {
+              assert.equals(i, 0, "Wrong value", pos); pos.y += 10;      
+            }
+          }
+        }
+
+        assert.equals(nonMirrored, 0, "non-16bit", pos); pos.y += 10;
+        assert.equals(correctCount, patternLen, "Patterns", pos); pos.y += 10;
+        assert.equals(errorCount, 0, "Wrong values", pos); pos.y += 10;
+
+        // now that everything is done the IMEM should be left wth all 0xFFFF
+        correctCount = 0;
+        for(uint32_t i=0; i<IMEM_WORDS; ++i) {
+          correctCount += (SP_IMEM[i] == 0xFFFF'FFFF) ? 1 : 0;
+        }
+
+        assert.equals(correctCount, IMEM_WORDS, "IMEM is 0xFFFF", pos); pos.y += 10;
+        
+        free(samples);
+        enable_interrupts();
+      });
+    }
+
     // @TODO: test for once started can't be stopped
     // @TODO: test for once started can be re-started again and again during it running
 
