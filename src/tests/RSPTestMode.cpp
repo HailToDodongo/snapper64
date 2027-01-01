@@ -101,15 +101,18 @@ namespace
     }
   }
 
-  uint32_t awaitDone()
+  uint32_t awaitDone(uint32_t startTime)
   {
-    uint32_t ticks = C0_COUNT();
     uint32_t ticksTotal = 0;
     for(;;) {
-      ticksTotal = C0_COUNT() - ticks;
+      ticksTotal = C0_COUNT() - startTime;
       if(*SP_IMEM_TEST & ImemBIST::DONE)return ticksTotal;
       if(ticksTotal > TICKS_FROM_MS(100))return 0;
     }
+  }
+  
+  uint32_t awaitDone() { 
+    return awaitDone(C0_COUNT());
   }
 
   inline uint32_t writeRead(volatile uint32_t *addr, uint32_t value)
@@ -150,7 +153,7 @@ namespace Tests::RSPTestMode
 {
   TestGroup create()
   {
-    TestGroup group{"RSP Test-Mode - IMEM"};
+    TestGroup group{"RSP IMEM BIST"};
 
     group.test("Read/Write", [](Assert &assert)
     {
@@ -269,6 +272,69 @@ namespace Tests::RSPTestMode
       enable_interrupts();
     });
 
+    group.test("Mid-Test Restart", [](Assert &assert)
+    {
+      Draw::IVec2 pos{16,36};
+      disable_interrupts();
+      
+      ImemBIST bist{};
+      bist.reset();
+    
+      // start GO test...
+      *SP_IMEM_TEST = ImemBIST::CLEAR | ImemBIST::GO;
+
+      uint32_t startTime = C0_COUNT();
+      // ...wait some time and then start a different test...
+      wait_ticks(TICKS_FROM_US(100));
+      *SP_IMEM_TEST = ImemBIST::CLEAR | ImemBIST::GO;
+
+      wait_ticks(TICKS_FROM_US(100));
+      *SP_IMEM_TEST = ImemBIST::CLEAR | ImemBIST::GO;
+
+      uint32_t ticks = awaitDone(startTime);
+      uint32_t timeUs = TICKS_TO_US(ticks);
+
+      assert.isTrue(ticks != 0, "No Timeout", pos); pos.y += 10;
+
+      // ...it should now have ignored the set and keep the test going
+      uint32_t expected = RCP_TICKS_TO_US(ImemBIST::CYCLES_GO);
+      assert.range(timeUs, expected-20, expected+20, "Time", pos); pos.y += 10;
+
+      enable_interrupts();
+    });
+
+    group.test("Mid-Test Change", [](Assert &assert)
+    {
+      Draw::IVec2 pos{16,36};
+      disable_interrupts();
+      
+      ImemBIST bist{};
+      bist.reset();
+    
+      // start GO test...
+      *SP_IMEM_TEST = ImemBIST::CLEAR | ImemBIST::GO;
+
+      uint32_t startTime = C0_COUNT();
+      // ...wait some time and then start a different test...
+      wait_ticks(TICKS_FROM_US(100));
+      *SP_IMEM_TEST = ImemBIST::CLEAR | ImemBIST::CHECK;
+
+      wait_ticks(TICKS_FROM_US(100));
+      *SP_IMEM_TEST = ImemBIST::CLEAR | ImemBIST::CHECK;
+
+      uint32_t ticks = awaitDone(startTime);
+      uint32_t timeUs = TICKS_TO_US(ticks);
+
+      assert.isTrue(ticks != 0, "No Timeout", pos); pos.y += 10;
+
+      // ...it should now started and finishes the new check + the time of the partial run
+      // the second time got ignored since it was the same test again
+      uint32_t expected = RCP_TICKS_TO_US(ImemBIST::CYCLES_CHECK) + 100;
+      assert.range(timeUs, expected-20, expected+20, "Time", pos); pos.y += 10;
+
+      enable_interrupts();
+    });
+
     group.test("Test-Time (GO)", [](Assert &assert)
     {
       Draw::IVec2 pos{16,36};
@@ -290,7 +356,7 @@ namespace Tests::RSPTestMode
       enable_interrupts();
     });
 
-    group.test("DMEM Clear-Phase", [](Assert &assert)
+    group.test("IMEM Clear-Phase", [](Assert &assert)
     {
       Draw::IVec2 pos{16,36};
       disable_interrupts();
@@ -332,12 +398,15 @@ namespace Tests::RSPTestMode
       enable_interrupts();
     });
 
-    for(uint32_t check : {ImemBIST::GO, ImemBIST::CHECK})
+    for(auto&& [checkIdx, doWrites] : TestMatrix(2, 2))
     {
-      std::string name = "DMEM Test-Phase ";
-      name += check == ImemBIST::GO ? "(GO)" : "(CHECK)";
+      uint32_t check = checkIdx == 0 ? ImemBIST::GO : ImemBIST::CHECK;
 
-      group.test(name, [check](Assert &assert)
+      std::string name = "Test-Phase ";
+      name += check == ImemBIST::GO ? "(GO)" : "(CHECK)";
+      if(doWrites)name += " + Writes";
+
+      group.test(name, [check, doWrites](Assert &assert)
       {
         Draw::IVec2 pos{16,36};
         disable_interrupts();
@@ -374,28 +443,38 @@ namespace Tests::RSPTestMode
 
           *SP_IMEM_TEST = ImemBIST::CLEAR | check;
           MEMORY_BARRIER();
-          wait_ticks(0x500); // wait long enough so the clear phase started
+          wait_ticks(0x800); // wait long enough so the clear phase started
+
+          uint32_t testWrites = doWrites ? 100 : 0;
 
           while(!(*SP_IMEM_TEST & ImemBIST::DONE))
           {
+            uint32_t idx = RNG::randU32() & (IMEM_WORDS - 1);
+
+            if(testWrites) {
+              // a write to any location is ignored
+              // only do this a few times otherwise we run into race-conditions with the done flag
+              SP_IMEM[idx] = 0xDEADBEEF;
+              --testWrites;
+            }
+            
             // read random location (should not matter much where)
-            uint32_t val = SP_IMEM[RNG::randU32() & (IMEM_WORDS - 1)];
+            uint32_t val = SP_IMEM[idx];
 
             // all values are pairs of identical 16bit halves
             if((val >> 16) != (val & 0xFFFF)) {
               ++nonMirrored; // should never happen
-              // assert.equals(val, 0, "non-16bit", pos); pos.y += 10;      
+              //assert.equals(val, 0, "non-16bit", pos); pos.y += 10;      
             }
 
             ++samples[val & 0xFFFF];
 
-            // add some noise no not be in sync with the test every time to see all value
+            // add some noise no not be in sync with the test every time to see all values
             wait_ticks(RNG::randU32() & 0xFF);
 
             if(C0_COUNT() > timeout)break;
           }
         }
-        bist.reset();
       
         constexpr uint16_t PATTERN_CHECK[]{
           0x0000, 0x0001, 0x0003, 0x0007, 
@@ -452,14 +531,22 @@ namespace Tests::RSPTestMode
         }
 
         assert.equals(correctCount, IMEM_WORDS, "IMEM is 0xFFFF", pos); pos.y += 10;
+
+        // correct result in the register should also show
+        // this also seems unchanged by any writes we may have attempted during the test run
+        uint32_t testRes = *SP_IMEM_TEST;
+        uint32_t expectedTestRes{};
+        if(check == ImemBIST::GO) {
+          expectedTestRes = ImemBIST::DONE | ImemBIST::GO;
+        } else {
+          expectedTestRes = ImemBIST::DONE | ImemBIST::CHECK | ImemBIST::FAIL;
+        }
+        assert.equals(testRes, expectedTestRes, "Result", pos); pos.y += 10;
         
         free(samples);
         enable_interrupts();
       });
     }
-
-    // @TODO: test for once started can't be stopped
-    // @TODO: test for once started can be re-started again and again during it running
 
     return group;
   }

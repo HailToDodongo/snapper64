@@ -50,14 +50,14 @@ void Menu::drawFooter()
   Text::print(SCREEN_WIDTH/2, posY, "github.com/HailToDodongo/snapper64");
   posY += 10;
   Text::setColor({0x77, 0x77, 0x99});
-  Text::print(SCREEN_WIDTH/2, posY, "(C) 2025 Max Bebok");
+  Text::print(SCREEN_WIDTH/2, posY, "(C) 2025-2027 Max Bebok");
 
   // actually "Bebök", too lazy to make my own name work so just set ü-dots manually here
   uint32_t* buf = (uint32_t*)ctx.fb->buffer;
-  buf[(posY+0) * (ctx.fb->stride / 4) + (218) ] = 0x77779900;
-  buf[(posY+1) * (ctx.fb->stride / 4) + (218) ] = 0x77779900;
-  buf[(posY+0) * (ctx.fb->stride / 4) + (218+2) ] = 0x77779900;
-  buf[(posY+1) * (ctx.fb->stride / 4) + (218+2) ] = 0x77779900;
+  buf[(posY+0) * (ctx.fb->stride / 4) + (238) ] = 0x77779900;
+  buf[(posY+1) * (ctx.fb->stride / 4) + (238) ] = 0x77779900;
+  buf[(posY+0) * (ctx.fb->stride / 4) + (238+2) ] = 0x77779900;
+  buf[(posY+1) * (ctx.fb->stride / 4) + (238+2) ] = 0x77779900;
 
   Text::setColor();
   Text::setAlign(Text::Align::LEFT);
